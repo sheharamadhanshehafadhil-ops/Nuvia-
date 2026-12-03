@@ -1,0 +1,176 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'sheharamadhanshehafadhil@gmail.com' &&
+         request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidUserCreate(data, userId) {
+      return data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'planId', 'planName',
+          'isPremium', 'isVideoSubscribed', 'subscriptionStatus',
+          'subscriptionPrice', 'subscriptionExpiryDate', 'subscriptionRenewalDate',
+          'lastExpiredAt', 'videoGenerationEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId &&
+        data.email is string && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() <= 100 &&
+        data.planId is string && data.planId.size() <= 40 &&
+        data.planName is string && data.planName.size() <= 80 &&
+        data.isPremium is bool &&
+        data.isVideoSubscribed is bool &&
+        data.subscriptionStatus is string && data.subscriptionStatus.size() <= 64 &&
+        isOptionalBoundedString(data, 'subscriptionPrice', 40) &&
+        (!('subscriptionExpiryDate' in data) || data.subscriptionExpiryDate is number) &&
+        (!('subscriptionRenewalDate' in data) || data.subscriptionRenewalDate is number) &&
+        (!('lastExpiredAt' in data) || data.lastExpiredAt is number) &&
+        (!('videoGenerationEnabled' in data) || data.videoGenerationEnabled is bool) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserUpdate(incoming, existing) {
+      return incoming.keys().hasOnly([
+          'uid', 'email', 'displayName', 'planId', 'planName',
+          'isPremium', 'isVideoSubscribed', 'subscriptionStatus',
+          'subscriptionPrice', 'subscriptionExpiryDate', 'subscriptionRenewalDate',
+          'lastExpiredAt', 'videoGenerationEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming.uid == existing.uid &&
+        incoming.createdAt == existing.createdAt &&
+        incoming.diff(existing).affectedKeys().hasOnly([
+          'email', 'displayName', 'planId', 'planName',
+          'isPremium', 'isVideoSubscribed', 'subscriptionStatus',
+          'subscriptionPrice', 'subscriptionExpiryDate', 'subscriptionRenewalDate',
+          'lastExpiredAt', 'videoGenerationEnabled', 'updatedAt'
+        ]) &&
+        isOptionalBoundedString(incoming, 'email', 254) &&
+        isOptionalBoundedString(incoming, 'displayName', 100) &&
+        isOptionalBoundedString(incoming, 'planId', 40) &&
+        isOptionalBoundedString(incoming, 'planName', 80) &&
+        (!('isPremium' in incoming) || incoming.isPremium is bool) &&
+        (!('isVideoSubscribed' in incoming) || incoming.isVideoSubscribed is bool) &&
+        isOptionalBoundedString(incoming, 'subscriptionStatus', 64) &&
+        isOptionalBoundedString(incoming, 'subscriptionPrice', 40) &&
+        (!('subscriptionExpiryDate' in incoming) || incoming.subscriptionExpiryDate is number) &&
+        (!('subscriptionRenewalDate' in incoming) || incoming.subscriptionRenewalDate is number) &&
+        (!('lastExpiredAt' in incoming) || incoming.lastExpiredAt is number) &&
+        (!('videoGenerationEnabled' in incoming) || incoming.videoGenerationEnabled is bool) &&
+        isValidTimestamp(incoming.updatedAt);
+    }
+
+    function isValidGenerationJob(data, userId) {
+      return data.keys().hasOnly([
+          'userId', 'mediaType', 'operationType', 'prompt',
+          'aspectRatio', 'resolution', 'providerId', 'modelName',
+          'status', 'videoUrl', 'localUri', 'errorMessage',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == userId &&
+        data.mediaType in ['image', 'video'] &&
+        data.operationType is string && data.operationType.size() > 0 && data.operationType.size() <= 40 &&
+        data.prompt is string && data.prompt.size() > 0 && data.prompt.size() <= 2000 &&
+        data.aspectRatio is string && data.aspectRatio.size() <= 16 &&
+        data.resolution is string && data.resolution.size() <= 16 &&
+        data.providerId is string && data.providerId.size() > 0 && data.providerId.size() <= 64 &&
+        data.modelName is string && data.modelName.size() <= 128 &&
+        data.status in ['QUEUED', 'PREPARING', 'GENERATING', 'SYNTHESIZING', 'INTERPOLATING', 'FINALIZING', 'COMPLETED', 'FAILED'] &&
+        isOptionalBoundedString(data, 'videoUrl', 1024) &&
+        isOptionalBoundedString(data, 'localUri', 512) &&
+        isOptionalBoundedString(data, 'errorMessage', 1000) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAdminProviderConfig(data) {
+      return data.keys().hasOnly([
+          'chatProviderId', 'chatModelName', 'geminiBackendMode', 'paidBillingProjectActive',
+          'fallbackChatProviderId', 'fallbackChatModelName', 'chatGatewayBaseUrl',
+          'imageProviderId', 'imageModelName',
+          'imageEditingProviderId', 'imageEditingModelName', 'videoProviderId', 'videoModelName',
+          'videoGatewayBaseUrl', 'imageGatewayBaseUrl', 'dailyVideoLimit',
+          'videoCost10sTSh', 'videoCost15sTSh', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.chatProviderId is string && data.chatProviderId.size() <= 64 &&
+        data.chatModelName is string && data.chatModelName.size() <= 128 &&
+        isOptionalBoundedString(data, 'geminiBackendMode', 40) &&
+        (!('paidBillingProjectActive' in data) || data.paidBillingProjectActive is bool) &&
+        isOptionalBoundedString(data, 'fallbackChatProviderId', 64) &&
+        isOptionalBoundedString(data, 'fallbackChatModelName', 128) &&
+        isOptionalBoundedString(data, 'chatGatewayBaseUrl', 512) &&
+        data.imageProviderId is string && data.imageProviderId.size() <= 64 &&
+        data.imageModelName is string && data.imageModelName.size() <= 128 &&
+        data.imageEditingProviderId is string && data.imageEditingProviderId.size() <= 64 &&
+        data.imageEditingModelName is string && data.imageEditingModelName.size() <= 128 &&
+        data.videoProviderId is string && data.videoProviderId.size() <= 64 &&
+        data.videoModelName is string && data.videoModelName.size() <= 128 &&
+        data.videoGatewayBaseUrl is string && data.videoGatewayBaseUrl.size() <= 512 &&
+        data.imageGatewayBaseUrl is string && data.imageGatewayBaseUrl.size() <= 512 &&
+        data.dailyVideoLimit is number && data.dailyVideoLimit >= 1 && data.dailyVideoLimit <= 100 &&
+        data.videoCost10sTSh is number && data.videoCost10sTSh >= 0 &&
+        data.videoCost15sTSh is number && data.videoCost15sTSh >= 0 &&
+        isOptionalBoundedString(data, 'updatedByUid', 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId) || isAdmin();
+      allow list, create, update, delete: if false;
+    }
+
+    match /admin_config/{configId} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidAdminProviderConfig(request.resource.data);
+      allow update: if isAdmin() &&
+        isValidAdminProviderConfig(request.resource.data) &&
+        request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) && isValidUserCreate(request.resource.data, userId);
+      allow update: if isOwner(userId) && isValidUserUpdate(request.resource.data, resource.data);
+      allow delete: if isOwner(userId) || isAdmin();
+
+      match /generation_jobs/{jobId} {
+        allow get, list: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidGenerationJob(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+          isValidGenerationJob(request.resource.data, userId) &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    // Deny everything else by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

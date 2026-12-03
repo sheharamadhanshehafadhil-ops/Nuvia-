@@ -1,0 +1,87 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile & Video Subscription",
+      "description": "Authenticated user account and AI Video Studio subscription metadata (Free AI Chat and Image Studio are always enabled).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "displayName": { "type": "string" },
+        "planId": { "type": "string" },
+        "planName": { "type": "string" },
+        "isPremium": { "type": "boolean" },
+        "isVideoSubscribed": { "type": "boolean" },
+        "subscriptionStatus": { "type": "string" },
+        "subscriptionPrice": { "type": "string" },
+        "subscriptionExpiryDate": { "type": "number" },
+        "subscriptionRenewalDate": { "type": "number" },
+        "lastExpiredAt": { "type": "number" },
+        "videoGenerationEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "isVideoSubscribed", "subscriptionStatus", "createdAt", "updatedAt"]
+    },
+    "GenerationJob": {
+      "title": "AI Generation Job Metadata",
+      "description": "Metadata for generated/edited images and rendered AI videos owned by the user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "operationType": { "type": "string" },
+        "prompt": { "type": "string" },
+        "aspectRatio": { "type": "string" },
+        "resolution": { "type": "string" },
+        "providerId": { "type": "string" },
+        "modelName": { "type": "string" },
+        "status": { "type": "string" },
+        "videoUrl": { "type": "string" },
+        "localUri": { "type": "string" },
+        "errorMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "mediaType", "operationType", "prompt", "aspectRatio", "resolution", "providerId", "modelName", "status", "createdAt", "updatedAt"]
+    },
+    "AdminProviderConfig": {
+      "title": "Runtime AI Provider Configuration",
+      "description": "Admin-configurable runtime provider/model selection and gateway URLs for dynamic AI switching without rebuilding APK.",
+      "type": "object",
+      "properties": {
+        "chatProviderId": { "type": "string" },
+        "chatModelName": { "type": "string" },
+        "imageProviderId": { "type": "string" },
+        "imageModelName": { "type": "string" },
+        "imageEditingProviderId": { "type": "string" },
+        "imageEditingModelName": { "type": "string" },
+        "videoProviderId": { "type": "string" },
+        "videoModelName": { "type": "string" },
+        "videoGatewayBaseUrl": { "type": "string" },
+        "imageGatewayBaseUrl": { "type": "string" },
+        "dailyVideoLimit": { "type": "integer" },
+        "videoCost10sTSh": { "type": "integer" },
+        "videoCost15sTSh": { "type": "integer" },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatProviderId", "chatModelName", "imageProviderId", "imageModelName", "videoProviderId", "videoModelName", "dailyVideoLimit", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account and subscription record."
+    },
+    "/users/{userId}/generation_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/GenerationJob" },
+      "description": "User's multimodal image and video generation job metadata."
+    },
+    "/admin_config/{configId}": {
+      "schema": { "$ref": "#/entities/AdminProviderConfig" },
+      "description": "Global runtime provider configuration writable only by NUVIA owner/admins."
+    }
+  }
+}

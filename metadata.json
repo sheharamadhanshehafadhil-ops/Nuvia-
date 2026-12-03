@@ -1,0 +1,7 @@
+{
+  "name": "NUVIA AI",
+  "description": "NUVIA AI: Intelligence. Simplified. Premium AI assistant featuring multilingual chat, AI Movie Studio with multi-scene screenplay direction in 70+ languages, Video Studio (Text-to-Video & Image-to-Video), Vision & Document analysis, Voice STT/TTS, and Secure Owner Management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
