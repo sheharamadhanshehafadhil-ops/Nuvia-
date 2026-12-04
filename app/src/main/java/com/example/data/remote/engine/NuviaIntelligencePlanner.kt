@@ -38,7 +38,8 @@ data class ChatGenerationOptions(
     val attachedMimeType: String? = null,
     val backendModeOverride: String? = null,
     val recoveredViaRetry: Boolean = false,
-    val recoveredViaFallback: Boolean = false
+    val recoveredViaFallback: Boolean = false,
+    val explicitDeepMode: Boolean = false
 )
 
 object NuviaIntelligencePlanner {
@@ -80,8 +81,13 @@ object NuviaIntelligencePlanner {
         "step-by-step", "in depth", "detailed", "comprehensive", "strategy", "business plan",
         "financial", "projection", "roadmap", "prove", "derive", "equation", "differential",
         "chambua", "kwa kina", "linganisha", "mpango wa biashara", "mkakati", "hatua kwa hatua",
-        "utafiti", "fafanua kwa undani", "makala", "ripoti", "summarize", "fupisha",
-        "explain in detail", "how does", "why does"
+        "utafiti", "fafanua kwa undani", "kwa undani", "makala", "ripoti",
+        "explain in detail", "write code", "andika kodi"
+    )
+
+    private val brevityKeywords = listOf(
+        "briefly", "in short", "short answer", "one sentence", "one line", "tl;dr", "tldr",
+        "quick answer", "kwa ufupi", "kwa kifupi", "jibu fupi", "sentensi moja", "haraka"
     )
 
     private val webSearchTriggers = listOf(
@@ -135,20 +141,25 @@ object NuviaIntelligencePlanner {
             return if (isPureGreetingOrAck(trimmed)) QueryComplexity.BALANCED else QueryComplexity.DEEP_REASONING
         }
 
-        // Adaptive routing
+        // Question-adaptive routing: speed & reasoning depend strictly on the question itself
         if (!hasImage && !hasDocument && (isPureGreetingOrAck(trimmed) || simpleMathRegex.matches(trimmed))) {
             return QueryComplexity.SIMPLE_FAST
         }
 
-        if (!hasImage && !hasDocument && wordCount <= 5 && deepReasoningKeywords.none { lower.contains(it) }) {
-            // Very short factual or simple definition prompts stay fast unless follow-up complexity detected
-            if (lower.startsWith("define ") || lower.startsWith("maana ya ") || lower.startsWith("what is ")) {
+        val hasDeepKeyword = deepReasoningKeywords.any { lower.contains(it) }
+
+        if (!hasImage && !hasDocument && !hasDeepKeyword && trimmed.count { it == '\n' } == 0 && trimmed.count { it == '?' } <= 1) {
+            // Explicit request for a brief answer, or concise single direct question (<= 12 words) -> instant response
+            if (wordCount <= 25 && brevityKeywords.any { lower.contains(it) }) {
+                return QueryComplexity.SIMPLE_FAST
+            }
+            if (wordCount <= 12) {
                 return QueryComplexity.SIMPLE_FAST
             }
         }
 
         if (hasDocument || hasImage || trimmed.length > 180 || wordCount >= 28 ||
-            deepReasoningKeywords.any { lower.contains(it) } ||
+            hasDeepKeyword ||
             trimmed.count { it == '\n' } >= 2 || trimmed.count { it == '?' } >= 2
         ) {
             return QueryComplexity.DEEP_REASONING

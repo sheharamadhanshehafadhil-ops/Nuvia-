@@ -61,7 +61,8 @@ data class ClassifiedGeminiError(
 
 class QuotaExhaustedUserException(
     message: String,
-    cause: Throwable? = null
+    cause: Throwable? = null,
+    val category: GeminiErrorCategory = GeminiErrorCategory.QUOTA_OR_RATE_LIMIT
 ) : Exception(message, cause)
 
 data class ExecutionCandidate(
@@ -218,10 +219,10 @@ object GeminiErrorClassifier {
  * - Live Admin usage/cost telemetry via ApiUsageMonitor
  */
 class GeminiRequestCoordinator(
-    maxConcurrentRequests: Int = 2,
-    private val minIntervalFreeTierMs: Long = 850L,
-    private val minIntervalPaidTierMs: Long = 220L,
-    private val baseBackoffMs: Long = 900L,
+    maxConcurrentRequests: Int = 4,
+    private val minIntervalFreeTierMs: Long = 200L,
+    private val minIntervalPaidTierMs: Long = 50L,
+    private val baseBackoffMs: Long = 700L,
     private val maxBackoffMs: Long = 8_000L,
     private val maxRetryAfterWaitMs: Long = 10_000L,
     private val maxRetriesPerCandidate: Int = 2,
@@ -248,7 +249,10 @@ class GeminiRequestCoordinator(
     private val _queueStatus = MutableStateFlow(QueueStatusSnapshot())
     val queueStatus: StateFlow<QueueStatusSnapshot> = _queueStatus.asStateFlow()
 
-    fun buildChatExecutionPlan(cfg: RuntimeProviderConfig): List<ExecutionCandidate> {
+    fun buildChatExecutionPlan(
+        cfg: RuntimeProviderConfig,
+        complexity: QueryComplexity = QueryComplexity.BALANCED
+    ): List<ExecutionCandidate> {
         val plan = mutableListOf<ExecutionCandidate>()
         val primaryBackend = when {
             cfg.geminiBackendMode == "vertex_ai_paid" -> "vertex_ai_paid"
@@ -256,27 +260,36 @@ class GeminiRequestCoordinator(
             cfg.paidBillingProjectActive -> "vertex_ai_paid"
             else -> "google_ai"
         }
-        val primaryModel = sanitizeGeminiTextModel(cfg.chatModelName)
+        val configuredPrimaryModel = sanitizeGeminiTextModel(cfg.chatModelName)
         val primaryProvider = cfg.chatProviderId.ifBlank { "firebase_ai" }
-        plan.add(ExecutionCandidate(primaryProvider, primaryBackend, primaryModel))
-
-        // Tier 2: High-RPM / lightweight fallback model on the active backend
         val fallbackModel = sanitizeGeminiTextModel(cfg.fallbackChatModelName.ifBlank { "gemini-3.5-flash-lite" })
-        if (fallbackModel != primaryModel) {
-            plan.add(ExecutionCandidate(primaryProvider, primaryBackend, fallbackModel))
+
+        // Question-adaptive model selection: simple/direct questions go straight to ultra-fast Flash-Lite for immediate TTFT
+        val isBuiltInFirebaseProvider = primaryProvider == "firebase_ai" || primaryProvider == "firebase_vertex_ai"
+        if (complexity == QueryComplexity.SIMPLE_FAST && isBuiltInFirebaseProvider && configuredPrimaryModel != "gemini-4-argon") {
+            val fastModel = "gemini-3.5-flash-lite"
+            plan.add(ExecutionCandidate(primaryProvider, primaryBackend, fastModel))
+            if (configuredPrimaryModel != fastModel) {
+                plan.add(ExecutionCandidate(primaryProvider, primaryBackend, configuredPrimaryModel))
+            }
+        } else {
+            plan.add(ExecutionCandidate(primaryProvider, primaryBackend, configuredPrimaryModel))
+            if (fallbackModel != configuredPrimaryModel) {
+                plan.add(ExecutionCandidate(primaryProvider, primaryBackend, fallbackModel))
+            }
         }
 
-        // Tier 3: Cross-backend failover (e.g. Google AI Free Tier -> Vertex AI Paid Blaze) when Auto-Failover is active
+        // Cross-backend failover (e.g. Google AI Free Tier -> Vertex AI Paid Blaze) when Auto-Failover is active
         if (cfg.geminiBackendMode == "auto_failover" || cfg.paidBillingProjectActive) {
             val altBackend = if (primaryBackend == "google_ai") "vertex_ai_paid" else "google_ai"
             val altProvider = if (altBackend == "vertex_ai_paid") "firebase_vertex_ai" else "firebase_ai"
             plan.add(ExecutionCandidate(altProvider, altBackend, fallbackModel))
-            if (primaryModel != fallbackModel) {
-                plan.add(ExecutionCandidate(altProvider, altBackend, primaryModel))
+            if (configuredPrimaryModel != fallbackModel) {
+                plan.add(ExecutionCandidate(altProvider, altBackend, configuredPrimaryModel))
             }
         }
 
-        // Tier 4: Configurable Fallback AI Provider (e.g., Admin-configured custom Cloud Chat Gateway or secondary provider)
+        // Configurable Fallback AI Provider (e.g., Admin-configured custom Cloud Chat Gateway or secondary provider)
         val configuredFallbackProvider = cfg.fallbackChatProviderId.trim()
         if (configuredFallbackProvider.isNotBlank() && configuredFallbackProvider != primaryProvider) {
             if (configuredFallbackProvider != "cloud_gateway" || cfg.chatGatewayBaseUrl.isNotBlank()) {
@@ -331,7 +344,7 @@ class GeminiRequestCoordinator(
         options: ChatGenerationOptions = ChatGenerationOptions()
     ): Flow<String> = flow {
         val cfg = configProvider()
-        val plan = buildChatExecutionPlan(cfg)
+        val plan = buildChatExecutionPlan(cfg, options.complexity)
         val effectiveDedupKey = dedupKey?.takeIf { it.isNotBlank() }
 
         // If an identical request is already in-flight via non-streaming/coalesced path, share its completion
@@ -377,7 +390,7 @@ class GeminiRequestCoordinator(
                     var emittedAnyToken = false
                     var latestText = ""
                     try {
-                        acquireQueueSlot(candidate.backendMode, candidate.modelName)
+                        acquireQueueSlot(candidate.backendMode, candidate.modelName, options.complexity)
                         try {
                             val routedOptions = options.copy(
                                 backendModeOverride = candidate.backendMode,
@@ -432,7 +445,7 @@ class GeminiRequestCoordinator(
                         }
 
                         if (!classified.retryable && !classified.eligibleForFallback) {
-                            val wrapped = QuotaExhaustedUserException(classified.userFriendlyMessage, e)
+                            val wrapped = QuotaExhaustedUserException(classified.userFriendlyMessage, e, classified.category)
                             deferred.complete(Result.failure(wrapped))
                             throw wrapped
                         }
@@ -470,7 +483,7 @@ class GeminiRequestCoordinator(
                 backendMode = terminalCandidate.backendMode,
                 reason = classifiedFinal.technicalDetail
             )
-            val userException = QuotaExhaustedUserException(classifiedFinal.userFriendlyMessage, finalErr)
+            val userException = QuotaExhaustedUserException(classifiedFinal.userFriendlyMessage, finalErr, classifiedFinal.category)
             deferred.complete(Result.failure(userException))
             throw userException
         } finally {
@@ -492,7 +505,7 @@ class GeminiRequestCoordinator(
         options: ChatGenerationOptions = ChatGenerationOptions()
     ): Result<String> {
         val cfg = configProvider()
-        val plan = buildChatExecutionPlan(cfg)
+        val plan = buildChatExecutionPlan(cfg, options.complexity)
         val effectiveDedupKey = dedupKey?.takeIf { it.isNotBlank() }
 
         if (effectiveDedupKey != null) {
@@ -536,7 +549,7 @@ class GeminiRequestCoordinator(
                             recoveredViaRetry = anyAttemptRecoveredViaRetry,
                             recoveredViaFallback = isFallbackTier
                         )
-                        val result = runQueued(candidate.backendMode, candidate.modelName) {
+                        val result = runQueued(candidate.backendMode, candidate.modelName, options.complexity) {
                             provider.generateChatReply(
                                 history = history,
                                 userPrompt = userPrompt,
@@ -570,7 +583,7 @@ class GeminiRequestCoordinator(
                         }
 
                         if (!classified.retryable && !classified.eligibleForFallback) {
-                            val failRes = Result.failure<String>(QuotaExhaustedUserException(classified.userFriendlyMessage, e))
+                            val failRes = Result.failure<String>(QuotaExhaustedUserException(classified.userFriendlyMessage, e, classified.category))
                             deferred.complete(failRes)
                             return failRes
                         }
@@ -604,7 +617,7 @@ class GeminiRequestCoordinator(
                 backendMode = terminalCandidate.backendMode,
                 reason = classifiedFinal.technicalDetail
             )
-            val failRes = Result.failure<String>(QuotaExhaustedUserException(classifiedFinal.userFriendlyMessage, finalErr))
+            val failRes = Result.failure<String>(QuotaExhaustedUserException(classifiedFinal.userFriendlyMessage, finalErr, classifiedFinal.category))
             deferred.complete(failRes)
             failRes
         } finally {
@@ -865,9 +878,10 @@ class GeminiRequestCoordinator(
     private suspend fun <T> runQueued(
         backendMode: String,
         modelName: String,
+        complexity: QueryComplexity = QueryComplexity.BALANCED,
         block: suspend () -> T
     ): T {
-        acquireQueueSlot(backendMode, modelName)
+        acquireQueueSlot(backendMode, modelName, complexity)
         return try {
             block()
         } finally {
@@ -875,7 +889,11 @@ class GeminiRequestCoordinator(
         }
     }
 
-    private suspend fun acquireQueueSlot(backendMode: String, modelName: String) {
+    private suspend fun acquireQueueSlot(
+        backendMode: String,
+        modelName: String,
+        complexity: QueryComplexity = QueryComplexity.BALANCED
+    ) {
         waitingCounter.incrementAndGet()
         publishQueueTelemetry(backendMode, modelName)
         try {
@@ -887,23 +905,23 @@ class GeminiRequestCoordinator(
         inFlightCounter.incrementAndGet()
         publishQueueTelemetry(backendMode, modelName)
 
-        // Pace requests smoothly to prevent sudden RPM burst quota spikes
+        // Simple fast queries dispatch immediately unless a real rate-limit cooldown is active
         pacingMutex.withLock {
             val now = timeProvider()
             val cooldownTarget = cooldownUntilMs.get()
             if (cooldownTarget > now) {
                 val waitMs = min(cooldownTarget - now, maxRetryAfterWaitMs)
                 if (waitMs > 0L) sleeper(waitMs)
-            }
-
-            val minGap = if (backendMode == "vertex_ai_paid" || backendMode == "cloud_gateway") {
-                minIntervalPaidTierMs
-            } else {
-                minIntervalFreeTierMs
-            }
-            val elapsed = timeProvider() - lastDispatchAtMs.get()
-            if (lastDispatchAtMs.get() > 0L && elapsed < minGap) {
-                sleeper(minGap - elapsed)
+            } else if (complexity != QueryComplexity.SIMPLE_FAST) {
+                val minGap = if (backendMode == "vertex_ai_paid" || backendMode == "cloud_gateway") {
+                    minIntervalPaidTierMs
+                } else {
+                    minIntervalFreeTierMs
+                }
+                val elapsed = timeProvider() - lastDispatchAtMs.get()
+                if (lastDispatchAtMs.get() > 0L && elapsed < minGap) {
+                    sleeper(minGap - elapsed)
+                }
             }
             lastDispatchAtMs.set(timeProvider())
         }

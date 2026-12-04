@@ -35,10 +35,24 @@ internal fun sanitizeGeminiTextModel(requested: String): String {
     val normalized = requested.trim()
     return when {
         normalized == "gemini-3.5-flash-lite" -> normalized
+        normalized.startsWith("gemini-4-hydrogen") -> normalized
         normalized.startsWith("gemini-3.8-flash") -> normalized
         normalized.startsWith("gemini-3.5-flash") -> normalized
         normalized.startsWith("gemini-4-argon") -> normalized
         else -> "gemini-3.8-flash"
+    }
+}
+
+internal fun safeThinkingLevelForModel(
+    modelName: String,
+    complexity: QueryComplexity,
+    explicitDeepMode: Boolean = false
+): ThinkingLevel {
+    val isLite = modelName.contains("flash-lite", ignoreCase = true)
+    return when (complexity) {
+        QueryComplexity.SIMPLE_FAST -> if (isLite) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
+        QueryComplexity.BALANCED -> if (isLite) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
+        QueryComplexity.DEEP_REASONING -> if (explicitDeepMode) ThinkingLevel.HIGH else ThinkingLevel.MEDIUM
     }
 }
 
@@ -105,7 +119,11 @@ class FirebaseGeminiChatProvider(
         val activeModel = sanitizeGeminiTextModel(modelName)
         val chatHistory = buildSanitizedHistory(history)
         val currentContent = buildUserContent(userPrompt, attachedImage, options)
-        val timeoutMs = if (options.complexity == QueryComplexity.DEEP_REASONING) 90_000L else 50_000L
+        val timeoutMs = when (options.complexity) {
+            QueryComplexity.SIMPLE_FAST -> 18_000L
+            QueryComplexity.BALANCED -> 25_000L
+            QueryComplexity.DEEP_REASONING -> 45_000L
+        }
 
         val accumulated = StringBuilder()
         val webSources = linkedMapOf<String, String>()
@@ -113,21 +131,14 @@ class FirebaseGeminiChatProvider(
         var lastOutputTokens = 0
         var lastTotalTokens = 0
 
-        suspend fun executeStream(useAdvancedOptions: Boolean) {
+        suspend fun executeStream(useSearchTool: Boolean) {
             val sysContent = if (systemInstruction.isNotBlank()) content { text(systemInstruction) } else null
-            val model = if (useAdvancedOptions) {
-                firebaseAi.generativeModel(
-                    modelName = activeModel,
-                    generationConfig = buildGenerationConfig(options.complexity),
-                    tools = if (options.enableGoogleSearch) listOf(Tool.googleSearch()) else null,
-                    systemInstruction = sysContent
-                )
-            } else {
-                firebaseAi.generativeModel(
-                    modelName = activeModel,
-                    systemInstruction = sysContent
-                )
-            }
+            val model = firebaseAi.generativeModel(
+                modelName = activeModel,
+                generationConfig = buildGenerationConfig(activeModel, options.complexity, options.explicitDeepMode),
+                tools = if (useSearchTool && options.enableGoogleSearch) listOf(Tool.googleSearch()) else null,
+                systemInstruction = sysContent
+            )
             val chat = model.startChat(history = chatHistory)
             withTimeout(timeoutMs) {
                 chat.sendMessageStream(currentContent).collect { chunk ->
@@ -161,7 +172,7 @@ class FirebaseGeminiChatProvider(
         }
 
         try {
-            executeStream(useAdvancedOptions = true)
+            executeStream(useSearchTool = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -173,9 +184,9 @@ class FirebaseGeminiChatProvider(
             ) {
                 throw e
             }
-            if (accumulated.isEmpty()) {
-                Log.w(TAG_CHAT, "Retrying chat stream without advanced thinking/search flags: ${e.message}")
-                executeStream(useAdvancedOptions = false)
+            if (accumulated.isEmpty() && options.enableGoogleSearch) {
+                Log.w(TAG_CHAT, "Retrying chat stream without web search grounding while keeping fast thinking config: ${e.message}")
+                executeStream(useSearchTool = false)
             } else {
                 throw e
             }
@@ -224,13 +235,18 @@ class FirebaseGeminiChatProvider(
             val activeModel = sanitizeGeminiTextModel(modelName)
             val chatHistory = buildSanitizedHistory(history)
             val currentContent = buildUserContent(userPrompt, attachedImage, options)
-            val timeoutMs = if (options.complexity == QueryComplexity.DEEP_REASONING) 90_000L else 50_000L
+            val timeoutMs = when (options.complexity) {
+                QueryComplexity.SIMPLE_FAST -> 18_000L
+                QueryComplexity.BALANCED -> 25_000L
+                QueryComplexity.DEEP_REASONING -> 45_000L
+            }
             val sysContent = if (systemInstruction.isNotBlank()) content { text(systemInstruction) } else null
+            val safeGenConfig = buildGenerationConfig(activeModel, options.complexity, options.explicitDeepMode)
 
             val response: GenerateContentResponse = try {
                 val model = firebaseAi.generativeModel(
                     modelName = activeModel,
-                    generationConfig = buildGenerationConfig(options.complexity),
+                    generationConfig = safeGenConfig,
                     tools = if (options.enableGoogleSearch) listOf(Tool.googleSearch()) else null,
                     systemInstruction = sysContent
                 )
@@ -241,15 +257,17 @@ class FirebaseGeminiChatProvider(
                 throw e
             } catch (e: Exception) {
                 val classified = GeminiErrorClassifier.classify(e)
-                if (classified.category == GeminiErrorCategory.QUOTA_OR_RATE_LIMIT ||
+                if (!options.enableGoogleSearch ||
+                    classified.category == GeminiErrorCategory.QUOTA_OR_RATE_LIMIT ||
                     classified.category == GeminiErrorCategory.BILLING_REQUIRED_FOR_MODEL ||
                     classified.category == GeminiErrorCategory.APP_CHECK_OR_AUTH
                 ) {
                     throw e
                 }
-                Log.w(TAG_CHAT, "Retrying generateChatReply without advanced options: ${e.message}")
+                Log.w(TAG_CHAT, "Retrying generateChatReply without web search tool while preserving fast thinking config: ${e.message}")
                 val fallbackModel = firebaseAi.generativeModel(
                     modelName = activeModel,
+                    generationConfig = safeGenConfig,
                     systemInstruction = sysContent
                 )
                 withTimeout(timeoutMs) {
@@ -312,14 +330,14 @@ class FirebaseGeminiChatProvider(
         }
     }
 
-    private fun buildGenerationConfig(complexity: QueryComplexity): GenerationConfig {
+    private fun buildGenerationConfig(
+        modelName: String,
+        complexity: QueryComplexity,
+        explicitDeepMode: Boolean = false
+    ): GenerationConfig {
         return generationConfig {
             thinkingConfig = thinkingConfig {
-                thinkingLevel = when (complexity) {
-                    QueryComplexity.SIMPLE_FAST -> ThinkingLevel.MINIMAL
-                    QueryComplexity.BALANCED -> ThinkingLevel.LOW
-                    QueryComplexity.DEEP_REASONING -> ThinkingLevel.HIGH
-                }
+                thinkingLevel = safeThinkingLevelForModel(modelName, complexity, explicitDeepMode)
                 includeThoughts = false
             }
             maxOutputTokens = when (complexity) {

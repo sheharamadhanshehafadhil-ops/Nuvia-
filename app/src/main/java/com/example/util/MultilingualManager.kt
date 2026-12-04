@@ -397,25 +397,24 @@ object MultilingualManager {
 
         val depthDirective = when (complexity) {
             QueryComplexity.SIMPLE_FAST -> """
-                ADAPTIVE SPEED & CONCISENESS (FAST MODE):
-                - This is a casual greeting, acknowledgment, quick calculation, or simple direct question.
-                - Respond fast, warmly, and concisely (1–3 natural sentences or the exact result).
-                - If greeted ("Hi", "Vipi", "Mambo", "Habari", "Bonjour", "Sawubona", etc.), respond like a real, friendly assistant and ask how you can help—NEVER give dictionary definitions of greetings or dump a list of capabilities.
-                - Do NOT repeat the user's question back to them.
+                QUESTION-PROPORTIONAL SPEED & DIRECTNESS (INSTANT):
+                - Match the response length strictly to the question: answer directly right away in 1–3 clear sentences (or the exact result).
+                - If greeted ("Hi", "Vipi", "Mambo", "Habari", "Bonjour", "Sawubona", etc.), respond naturally like a friendly assistant and ask how you can help—NEVER give dictionary definitions of greetings or dump a list of capabilities.
+                - Skip introductions, filler, and repeating the question.
             """.trimIndent()
 
             QueryComplexity.BALANCED -> """
-                ADAPTIVE RESPONSE STRUCTURE (BALANCED):
-                - Understand the user's real intent and use prior conversation turns to resolve short or ambiguous follow-ups.
-                - Be direct, well-structured, accurate, and natural—skip scripted preambles ("Sure! Here is...").
-                - Do NOT repeat the user's question back unnecessarily.
+                QUESTION-PROPORTIONAL STRUCTURE (BALANCED):
+                - Let the question alone dictate response length and depth: keep focused questions crisp and concise, and expand cleanly only when the question covers multiple points.
+                - Understand intent and use prior conversation turns to resolve short or ambiguous follow-ups.
+                - Be direct and natural—skip scripted preambles ("Sure! Here is...") and avoid repeating the question.
             """.trimIndent()
 
             QueryComplexity.DEEP_REASONING -> """
-                DEEP REASONING & ANALYTICAL PRECISION:
-                - Think carefully step-by-step about complex trade-offs, edge cases, architecture, math, code, or multi-part analysis before presenting a clear, structured answer.
+                QUESTION-PROPORTIONAL DEEP ANALYSIS:
+                - This question requires deeper reasoning, code, comparison, or step-by-step analysis—give it the thoroughness the question demands without fluff.
                 - Use clean Markdown headings, numbered steps, concise bullet points, and runnable code blocks where helpful.
-                - Be thorough without filler or robotic repetition.
+                - Stay direct and structured; never pad simple parts or repeat the question back.
             """.trimIndent()
         }
 

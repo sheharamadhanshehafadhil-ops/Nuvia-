@@ -14,6 +14,7 @@ import com.example.data.remote.engine.AiProviderRegistry
 import com.example.data.remote.engine.ApiUsageMonitor
 import com.example.data.remote.engine.ChatGenerationOptions
 import com.example.data.remote.engine.ChatTurnMessage
+import com.example.data.remote.engine.GeminiErrorCategory
 import com.example.data.remote.engine.GeminiErrorClassifier
 import com.example.data.remote.engine.ImageAspectRatio
 import com.example.data.remote.engine.ImageGenerationRequest
@@ -21,6 +22,7 @@ import com.example.data.remote.engine.ImageResolution
 import com.example.data.remote.engine.NuviaGeminiCoordinator
 import com.example.data.remote.engine.NuviaIntelligencePlanner
 import com.example.data.remote.engine.QueryComplexity
+import com.example.data.remote.engine.QuotaExhaustedUserException
 import com.example.data.remote.engine.ResponseSpeedMode
 import com.example.util.MediaDownloadManager
 import com.example.util.MultilingualManager
@@ -383,7 +385,8 @@ class ChatRepository(
             complexity = complexity,
             enableGoogleSearch = enableSearch,
             attachedBytes = attachedInline?.first,
-            attachedMimeType = attachedInline?.second
+            attachedMimeType = attachedInline?.second,
+            explicitDeepMode = speedMode == ResponseSpeedMode.DEEP
         )
         var finalReply = ""
         var lastPersistAt = System.currentTimeMillis()
@@ -431,32 +434,49 @@ class ChatRepository(
             _liveStreamingMessage.value = null
             throw e
         } catch (e: Exception) {
-            // Attempt resilient synchronous fallback across coordinator's failover chain
-            val fallback = NuviaGeminiCoordinator.instance.executeChatResilient(
-                dedupKey = "$dedupKey:sync_fallback",
-                history = historyMessages,
-                userPrompt = content,
-                systemInstruction = systemInstructionText,
-                attachedImage = attachedBitmap,
-                options = generationOptions
-            )
-            if (fallback.isSuccess) {
-                val reply = fallback.getOrThrow()
-                val completedMsg = placeholderMsg.copy(
-                    content = reply,
-                    timestamp = System.currentTimeMillis(),
-                    status = "delivered",
+            val shouldSkipSyncFallback = e is QuotaExhaustedUserException && (
+                e.category == GeminiErrorCategory.QUOTA_OR_RATE_LIMIT ||
+                    e.category == GeminiErrorCategory.BILLING_REQUIRED_FOR_MODEL ||
+                    e.category == GeminiErrorCategory.NETWORK_UNAVAILABLE
+                )
+            if (!shouldSkipSyncFallback) {
+                // Attempt synchronous fallback if streaming transport failed before quota/network exhaustion
+                val fallback = NuviaGeminiCoordinator.instance.executeChatResilient(
+                    dedupKey = "$dedupKey:sync_fallback",
+                    history = historyMessages,
+                    userPrompt = content,
+                    systemInstruction = systemInstructionText,
+                    attachedImage = attachedBitmap,
+                    options = generationOptions
+                )
+                if (fallback.isSuccess) {
+                    val reply = fallback.getOrThrow()
+                    val completedMsg = placeholderMsg.copy(
+                        content = reply,
+                        timestamp = System.currentTimeMillis(),
+                        status = "delivered",
+                        language = effectiveLangCode
+                    )
+                    messageDao.insertMessage(completedMsg)
+                    conversationDao.updateLastMessage(conversationId, reply.take(60))
+                    userDao.incrementChatUsage(userId)
+                    _liveStreamingMessage.value = null
+                    return Result.success(completedMsg)
+                }
+                val terminalErr = fallback.exceptionOrNull() ?: e
+                val friendlyMessage = GeminiErrorClassifier.classify(terminalErr).userFriendlyMessage
+                val failedMsg = placeholderMsg.copy(
+                    content = friendlyMessage,
+                    status = "error",
                     language = effectiveLangCode
                 )
-                messageDao.insertMessage(completedMsg)
-                conversationDao.updateLastMessage(conversationId, reply.take(60))
-                userDao.incrementChatUsage(userId)
+                messageDao.insertMessage(failedMsg)
+                conversationDao.updateLastMessage(conversationId, failedMsg.content.take(60))
                 _liveStreamingMessage.value = null
-                return Result.success(completedMsg)
+                return Result.failure(Exception(friendlyMessage, terminalErr))
             }
 
-            val terminalErr = fallback.exceptionOrNull() ?: e
-            val friendlyMessage = GeminiErrorClassifier.classify(terminalErr).userFriendlyMessage
+            val friendlyMessage = e.message ?: GeminiErrorClassifier.classify(e).userFriendlyMessage
             val failedMsg = placeholderMsg.copy(
                 content = friendlyMessage,
                 status = "error",
@@ -465,7 +485,7 @@ class ChatRepository(
             messageDao.insertMessage(failedMsg)
             conversationDao.updateLastMessage(conversationId, failedMsg.content.take(60))
             _liveStreamingMessage.value = null
-            return Result.failure(Exception(friendlyMessage, terminalErr))
+            return Result.failure(Exception(friendlyMessage, e))
         }
     }
 
@@ -604,7 +624,8 @@ class ChatRepository(
             complexity = complexity,
             enableGoogleSearch = enableSearch,
             attachedBytes = attachedInline?.first,
-            attachedMimeType = attachedInline?.second
+            attachedMimeType = attachedInline?.second,
+            explicitDeepMode = speedMode == ResponseSpeedMode.DEEP
         )
         var finalReply = ""
         var lastPersistAt = System.currentTimeMillis()

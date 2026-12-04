@@ -15,8 +15,11 @@ import com.example.data.remote.engine.GeminiErrorClassifier
 import com.example.data.remote.engine.GeminiRequestCoordinator
 import com.example.data.remote.engine.IGeminiChatProvider
 import com.example.data.remote.engine.NuviaGeminiCoordinator
+import com.example.data.remote.engine.QueryComplexity
 import com.example.data.remote.engine.QuotaExhaustedUserException
 import com.example.data.remote.engine.RuntimeProviderConfig
+import com.example.data.remote.engine.safeThinkingLevelForModel
+import com.google.firebase.ai.type.ThinkingLevel
 import com.example.data.repository.AdminRepository
 import com.example.data.repository.ApiBillingAndRevenueManager
 import com.example.data.repository.ChatRepository
@@ -414,5 +417,82 @@ class QuotaResilienceAndBillingTest {
         assertEquals(15_000L, metrics.apiUsageSnapshot.totalTokens)
         assertTrue(billingManager.billingOverview.value.totalApiDeductionsTSh > initialDeductions)
         assertNotNull(metrics.totalApiDeductionsTSh)
+    }
+
+    @Test
+    fun `simple fast queries prioritize flash lite and avoid invalid MINIMAL thinking level on flagship models`() = runTest {
+        val coordinator = GeminiRequestCoordinator(
+            minIntervalFreeTierMs = 850L,
+            minIntervalPaidTierMs = 200L,
+            sleeper = { ms -> throw AssertionError("Unexpected artificial delay of ${ms}ms for SIMPLE_FAST query") },
+            configProvider = {
+                RuntimeProviderConfig(
+                    chatProviderId = "firebase_ai",
+                    chatModelName = "gemini-3.8-flash",
+                    geminiBackendMode = "auto_failover"
+                )
+            },
+            chatProviderResolver = {
+                object : IGeminiChatProvider {
+                    override val providerId: String = "firebase_ai"
+                    override val providerName: String = "Fast Instant Provider"
+                    override suspend fun generateChatReply(
+                        history: List<ChatTurnMessage>,
+                        userPrompt: String,
+                        systemInstruction: String,
+                        attachedImage: Bitmap?,
+                        modelName: String,
+                        options: ChatGenerationOptions
+                    ): Result<String> = Result.success("Jibu la haraka: $modelName")
+
+                    override fun streamChatReply(
+                        history: List<ChatTurnMessage>,
+                        userPrompt: String,
+                        systemInstruction: String,
+                        attachedImage: Bitmap?,
+                        modelName: String,
+                        options: ChatGenerationOptions
+                    ): Flow<String> = flow { emit("Jibu la haraka: $modelName") }
+                }
+            }
+        )
+
+        val cfg = RuntimeProviderConfig(
+            chatProviderId = "firebase_ai",
+            chatModelName = "gemini-3.8-flash",
+            geminiBackendMode = "auto_failover"
+        )
+        val fastPlan = coordinator.buildChatExecutionPlan(cfg, QueryComplexity.SIMPLE_FAST)
+        assertEquals("gemini-3.5-flash-lite", fastPlan.first().modelName)
+
+        val deepPlan = coordinator.buildChatExecutionPlan(cfg, QueryComplexity.DEEP_REASONING)
+        assertEquals("gemini-3.8-flash", deepPlan.first().modelName)
+
+        // ThinkingLevel.MINIMAL is only valid on flash-lite; flagship models use LOW/MEDIUM/HIGH
+        assertEquals(ThinkingLevel.MINIMAL, safeThinkingLevelForModel("gemini-3.5-flash-lite", QueryComplexity.SIMPLE_FAST))
+        assertEquals(ThinkingLevel.LOW, safeThinkingLevelForModel("gemini-3.8-flash", QueryComplexity.SIMPLE_FAST))
+        assertEquals(ThinkingLevel.LOW, safeThinkingLevelForModel("gemini-4-hydrogen", QueryComplexity.SIMPLE_FAST))
+        assertEquals(ThinkingLevel.LOW, safeThinkingLevelForModel("gemini-4-argon", QueryComplexity.BALANCED))
+        assertEquals(ThinkingLevel.MEDIUM, safeThinkingLevelForModel("gemini-3.8-flash", QueryComplexity.DEEP_REASONING, explicitDeepMode = false))
+        assertEquals(ThinkingLevel.HIGH, safeThinkingLevelForModel("gemini-3.8-flash", QueryComplexity.DEEP_REASONING, explicitDeepMode = true))
+
+        // Execute 2 rapid SIMPLE_FAST calls; sleeper throws if any artificial gap wait occurs
+        val r1 = coordinator.executeChatResilient(
+            dedupKey = "fast_1",
+            history = emptyList(),
+            userPrompt = "Tanzania iko bara gani?",
+            systemInstruction = "Sys",
+            options = ChatGenerationOptions(complexity = QueryComplexity.SIMPLE_FAST)
+        ).getOrThrow()
+        val r2 = coordinator.executeChatResilient(
+            dedupKey = "fast_2",
+            history = emptyList(),
+            userPrompt = "Kenya iko bara gani?",
+            systemInstruction = "Sys",
+            options = ChatGenerationOptions(complexity = QueryComplexity.SIMPLE_FAST)
+        ).getOrThrow()
+
+        assertEquals("Jibu la haraka: gemini-3.5-flash-lite", r1)
+        assertEquals("Jibu la haraka: gemini-3.5-flash-lite", r2)
     }
 }

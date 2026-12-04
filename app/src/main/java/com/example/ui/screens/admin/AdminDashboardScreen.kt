@@ -1874,7 +1874,7 @@ fun AdminDashboardScreen(
 
                             Text("Primary Chat Model", color = NuviaCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-4-argon")) { modelId ->
+                                items(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-4-argon")) { modelId ->
                                     val selected = selectedChatModel == modelId
                                     Box(
                                         modifier = Modifier

@@ -128,6 +128,22 @@ class MultilingualIntelligenceTest {
         assertEquals(QueryComplexity.SIMPLE_FAST, NuviaIntelligencePlanner.classifyComplexity("Sawubona"))
         assertEquals(QueryComplexity.SIMPLE_FAST, NuviaIntelligencePlanner.classifyComplexity("2 + 2?"))
 
+        // Direct questions & brief requests -> SIMPLE_FAST (instant response without forced deep overhead)
+        assertEquals(QueryComplexity.SIMPLE_FAST, NuviaIntelligencePlanner.classifyComplexity("How does rain form?"))
+        assertEquals(QueryComplexity.SIMPLE_FAST, NuviaIntelligencePlanner.classifyComplexity("Mji mkuu wa Tanzania ni upi?"))
+        assertEquals(
+            QueryComplexity.SIMPLE_FAST,
+            NuviaIntelligencePlanner.classifyComplexity("Tafadhali nielezee maana ya demokrasia kwa ufupi")
+        )
+
+        // Medium multi-clause question without deep triggers -> BALANCED
+        assertEquals(
+            QueryComplexity.BALANCED,
+            NuviaIntelligencePlanner.classifyComplexity(
+                "Please tell me three interesting historical facts about Zanzibar and why traders visited there over the centuries."
+            )
+        )
+
         // Complex queries -> DEEP_REASONING
         assertEquals(
             QueryComplexity.DEEP_REASONING,
